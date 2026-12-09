@@ -1,20 +1,46 @@
-"""Interface Streamlit du suggesteur de tags. Lancer : streamlit run app.py
-Elle appelle l'API FastAPI (variable d'environnement API_URL, par defaut http://127.0.0.1:8000)."""
+"""Interface du suggesteur de tags. Lancer : streamlit run app.py
+Elle interroge l'API FastAPI (variable API_URL, par defaut http://127.0.0.1:8000)."""
+import html
 import os
 
-import pandas as pd
 import requests
 import streamlit as st
 
 DEFAULT_API = os.getenv("API_URL", "http://127.0.0.1:8000")
-EXAMPLES = [
-    "How to read a CSV file in Python?",
-    "jQuery click event not firing on dynamically added button",
-    "Cannot marshal a struct that contains a union in C#",
-]
+LABELS = {"bert": "DistilBERT", "ml": "TF-IDF + régression"}
 
-st.set_page_config(page_title="Tag suggester", page_icon="🏷️", layout="wide")
-st.title("🏷️ Suggestion de tags Stack Overflow")
+st.set_page_config(page_title="Quel tag ?", layout="centered", initial_sidebar_state="collapsed")
+
+st.markdown(
+    """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=IBM+Plex+Mono:wght@400;500&display=swap');
+html, body, [class*="css"], .stMarkdown, p, label { font-family: 'Fraunces', Georgia, serif; }
+h1, h2, h3 { font-family: 'Fraunces', Georgia, serif !important; letter-spacing: -0.02em; }
+.block-container { padding-top: 2.5rem; max-width: 780px; }
+header[data-testid="stHeader"] { background: transparent; }
+.kicker { font-family: 'IBM Plex Mono', monospace; font-size: .75rem; letter-spacing: .14em;
+          text-transform: uppercase; color: #8a6d4b; margin-bottom: .2rem; }
+.lede { font-size: 1.12rem; color: #4a4036; margin: .2rem 0 1.4rem; line-height: 1.5; }
+.rule { border: 0; border-top: 2px solid #221d17; margin: 1.4rem 0 1rem; }
+.card { background: #fbf8f1; border: 1.5px solid #221d17; border-radius: 3px; padding: 1rem 1.2rem 1.1rem;
+        box-shadow: 4px 4px 0 #221d17; margin-bottom: 1.2rem; }
+.card h4 { margin: 0 0 .7rem; font-family: 'IBM Plex Mono', monospace; font-size: .8rem; font-weight: 500;
+           letter-spacing: .08em; text-transform: uppercase; color: #8a6d4b; }
+.row { display: flex; align-items: center; gap: .8rem; margin: .45rem 0; }
+.tag { font-family: 'IBM Plex Mono', monospace; font-size: .95rem; background: #221d17; color: #f5efe3;
+       padding: .12rem .55rem; border-radius: 2px; min-width: 5.5rem; text-align: center; }
+.bar { flex: 1; height: 8px; background: #e3d8c2; border-radius: 1px; }
+.bar > span { display: block; height: 100%; background: #c2410c; border-radius: 1px; }
+.pct { font-family: 'IBM Plex Mono', monospace; font-size: .85rem; width: 3rem; text-align: right; }
+.accord { font-style: italic; color: #4a4036; margin: -.3rem 0 1rem; }
+.hist { font-family: 'IBM Plex Mono', monospace; font-size: .82rem; color: #4a4036; margin: .15rem 0; }
+div[data-testid="stButton"] button { border-radius: 2px; border: 1.5px solid #221d17; font-family: 'IBM Plex Mono', monospace; }
+div[data-testid="stFormSubmitButton"] button { background: #c2410c; color: #fbf8f1; border-color: #221d17; }
+</style>
+""",
+    unsafe_allow_html=True,
+)
 
 
 def api_base(url):
@@ -23,64 +49,59 @@ def api_base(url):
 
 
 with st.sidebar:
-    st.header("Paramètres")
-    api_url = api_base(st.text_input("URL de l'API", DEFAULT_API))
-    mode = st.radio("Modèle", ["bert", "ml", "comparer les deux"], help="bert = DistilBERT fine-tuné, ml = TF-IDF + régression logistique")
-    threshold = st.slider("Seuil de probabilité", 0.0, 1.0, 0.3, 0.05,
-                          help="Un tag n'est gardé que si sa probabilité dépasse ce seuil. Plus bas = plus de tags, moins précis.")
-    max_tags = st.slider("Nombre max de tags", 1, 10, 3)
+    st.subheader("Réglages")
+    api_url = api_base(st.text_input("Adresse de l'API", DEFAULT_API))
+    mode = st.radio("Modèle", ["bert", "ml", "les deux"], help="bert : DistilBERT affiné. ml : TF-IDF + régression logistique.")
+    threshold = st.slider("Seuil de confiance", 0.0, 1.0, 0.3, 0.05,
+                          help="Un tag n'est proposé que si le modèle est sûr à plus de ce pourcentage. "
+                               "En dessous de 0,2 on obtient plus de tags, mais plus d'erreurs.")
+    max_tags = st.slider("Tags au maximum", 1, 10, 3)
     try:
         h = requests.get(f"{api_url}/health", timeout=5).json()
-        st.success(f"API connectée : {', '.join(h['models_loaded']) or 'aucun modèle'}")
+        st.caption("API en ligne : " + ", ".join(h["models_loaded"]))
     except requests.RequestException:
-        h = None
-        st.error("API injoignable")
+        st.caption("API injoignable pour l'instant (elle se réveille peut-être, réessaie dans une minute).")
 
 
 def call(path, payload):
-    r = requests.post(f"{api_url}{path}", json=payload, timeout=120)
+    try:
+        r = requests.post(f"{api_url}{path}", json=payload, timeout=120)
+    except requests.RequestException:
+        st.error("Impossible de joindre l'API. Si elle était en veille, patiente une minute puis relance.")
+        return None
     if r.status_code != 200:
-        st.error(f"Erreur {r.status_code} : {r.json().get('detail', r.text)}")
+        st.error(f"L'API a refusé la requête ({r.status_code}) : {r.json().get('detail', r.text)}")
         return None
     return r.json()
 
 
 def models_to_run():
-    return ["bert", "ml"] if mode == "comparer les deux" else [mode]
+    return ["bert", "ml"] if mode == "les deux" else [mode]
 
 
-tab1, tab2 = st.tabs(["Une question", "Plusieurs questions"])
+def card(name, tags, probs):
+    rows = "".join(
+        f'<div class="row"><span class="tag">{html.escape(t)}</span>'
+        f'<div class="bar"><span style="width:{p * 100:.0f}%"></span></div>'
+        f'<span class="pct">{p * 100:.0f} %</span></div>'
+        for t, p in zip(tags, probs)
+    )
+    st.markdown(f'<div class="card"><h4>{html.escape(name)}</h4>{rows}</div>', unsafe_allow_html=True)
 
-with tab1:
-    ex = st.selectbox("Exemples", [""] + EXAMPLES)
-    title = st.text_input("Titre de la question", value=ex, placeholder="How to ...")
-    if st.button("Suggérer des tags", type="primary", disabled=not title.strip()):
-        cols = st.columns(len(models_to_run()))
-        for col, m in zip(cols, models_to_run()):
-            res = call("/predict", {"title": title, "model": m, "threshold": threshold, "max_tags": max_tags})
-            if res:
-                with col:
-                    st.subheader(m.upper())
-                    st.write(" ".join(f"`{t}`" for t in res["tags"]))
-                    st.bar_chart(pd.DataFrame({"probabilité": res["probabilities"]}, index=res["tags"]))
 
-with tab2:
-    text = st.text_area("Une question par ligne (64 max)", height=180, value="\n".join(EXAMPLES))
-    up = st.file_uploader("ou un CSV avec une colonne `title`", type="csv")
-    titles = [t.strip() for t in text.splitlines() if t.strip()]
-    if up is not None:
-        df_up = pd.read_csv(up)
-        if "title" in df_up:
-            titles = df_up["title"].dropna().astype(str).tolist()
-        else:
-            st.error("Colonne `title` introuvable")
-    titles = titles[:64]
-    st.caption(f"{len(titles)} question(s)")
-    if st.button("Prédire le lot", type="primary", disabled=not titles):
-        out = pd.DataFrame({"title": titles})
-        for m in models_to_run():
-            res = call("/predict/batch", {"titles": titles, "model": m, "threshold": threshold, "max_tags": max_tags})
-            if res:
-                out[f"tags_{m}"] = [", ".join(f"{t} ({p:.2f})" for t, p in zip(r["tags"], r["probabilities"])) for r in res]
-        st.dataframe(out, width="stretch")
-        st.download_button("Télécharger en CSV", out.to_csv(index=False).encode("utf-8"), "predictions.csv", "text/csv")
+st.markdown('<div class="kicker">Stack Overflow · étiquetage</div>', unsafe_allow_html=True)
+st.title("Quel tag pour cette question ?")
+st.markdown(
+    '<p class="lede">Colle le titre d\'une question. Le modèle dit quels tags un habitué du site aurait mis, '
+    "et à quel point il en est sûr.</p>",
+    unsafe_allow_html=True,
+)
+
+title = st.text_input("Titre de la question", placeholder="How to read a CSV file in Python?")
+go = st.button("Proposer des tags", type="primary", disabled=not title.strip())
+
+if go:
+    for m in models_to_run():
+        res = call("/predict", {"title": title.strip(), "model": m, "threshold": threshold, "max_tags": max_tags})
+        if res:
+            card(LABELS[m], res["tags"], res["probabilities"])
