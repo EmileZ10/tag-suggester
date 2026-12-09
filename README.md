@@ -25,3 +25,31 @@ Documentation interactive : http://127.0.0.1:8000/docs
 - `GET /health` : état et modèles chargés
 - `POST /predict` : `{"title": "...", "model": "bert" | "ml"}` -> tags suggérés pour une question
 - `POST /predict/batch` : `{"titles": ["...", "..."], "model": "bert"}` -> une prédiction par titre (max 64)
+
+
+## Interface Streamlit
+
+```
+uvicorn api:app --port 8000
+streamlit run app.py
+```
+
+Choix du modèle (BERT, ML ou comparaison des deux), seuil de probabilité, nombre max de tags, mode une question ou lot (texte ou CSV avec colonne `title`). L'URL de l'API se règle dans la barre latérale ou par `API_URL`. L'API accepte aussi `threshold` et `max_tags` dans le corps des requêtes POST.
+
+## Docker
+
+```
+docker build -t tag-api .
+docker run -p 8000:8000 tag-api
+docker build -f Dockerfile.streamlit -t tag-app .
+docker run -p 8501:8501 -e API_URL=http://host.docker.internal:8000 tag-app
+```
+
+Les poids BERT (255 Mo) ne sont pas dans git. Sans eux, l'API ne sert que le modèle ML. Pour activer BERT : publier `model_bert_Emile_Zanna.pt` dans une GitHub Release et passer son lien dans `BERT_WEIGHTS_URL` (téléchargé au démarrage), ou monter le fichier dans le conteneur.
+
+## Déploiement sur Render
+
+1. Pousser le dépôt sur GitHub.
+2. Render > New > Blueprint > choisir ce dépôt : `render.yaml` crée `tag-api` et `tag-app`.
+3. Le lien public de l'interface est celui du service `tag-app`.
+4. Le plan gratuit a 512 Mo de RAM et se met en veille : le modèle ML passe, DistilBERT + torch demande en général un plan payant.

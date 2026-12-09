@@ -1,0 +1,6 @@
+__pycache__/
+checkpoints_bert/
+model_bert_Emile_Zanna/
+*.pt
+stackoverflow_posts.csv
+.git/

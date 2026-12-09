@@ -1,0 +1,24 @@
+# Blueprint Render : New > Blueprint > choisir ce depot. Cree 2 services (API + interface).
+services:
+  - type: web
+    name: tag-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      # lien public du fichier model_bert_Emile_Zanna.pt (ex. GitHub Release). Sans lui, seul le modele ML est servi.
+      - key: BERT_WEIGHTS_URL
+        sync: false
+
+  - type: web
+    name: tag-app
+    runtime: docker
+    dockerfilePath: ./Dockerfile.streamlit
+    plan: free
+    envVars:
+      - key: API_URL
+        fromService:
+          type: web
+          name: tag-api
+          property: hostport
