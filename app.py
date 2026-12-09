@@ -48,20 +48,30 @@ def api_base(url):
     return url if url.startswith("http") else f"http://{url}"
 
 
+@st.cache_data(ttl=60, show_spinner="Réveil de l'API, ça peut prendre une minute...")
+def available_models(url):
+    """Modeles reellement charges par l'API (None si elle est injoignable)."""
+    try:
+        return requests.get(f"{url}/health", timeout=90).json()["models_loaded"]
+    except (requests.RequestException, ValueError, KeyError):
+        return None
+
+
 with st.sidebar:
     st.subheader("Réglages")
     api_url = api_base(st.text_input("Adresse de l'API", DEFAULT_API))
-    mode = st.radio("Modèle", ["bert", "ml", "les deux"], help="bert : DistilBERT affiné. ml : TF-IDF + régression logistique.")
+    loaded = available_models(api_url)
+    if loaded is None:
+        st.caption("API injoignable pour l'instant, réessaie dans une minute.")
+        loaded = []
+    options = [m for m in ("bert", "ml") if m in loaded] + (["les deux"] if len(loaded) == 2 else [])
+    mode = st.radio("Modèle", options or ["bert"], help="bert : DistilBERT affiné. ml : TF-IDF + régression logistique.")
     threshold = st.slider("Seuil de confiance", 0.0, 1.0, 0.3, 0.05,
                           help="Un tag n'est proposé que si le modèle est sûr à plus de ce pourcentage. "
                                "En dessous de 0,2 on obtient plus de tags, mais plus d'erreurs.")
     max_tags = st.slider("Tags au maximum", 1, 10, 3)
-    try:
-        h = requests.get(f"{api_url}/health", timeout=5).json()
-        st.caption("API en ligne : " + ", ".join(h["models_loaded"]))
-    except requests.RequestException:
-        st.caption("API injoignable pour l'instant (elle se réveille peut-être, réessaie dans une minute).")
-
+    if loaded:
+        st.caption("API en ligne : " + ", ".join(loaded))
 
 def call(path, payload):
     try:
