@@ -17,8 +17,7 @@ services:
     dockerfilePath: ./Dockerfile.streamlit
     plan: free
     envVars:
+      # URL PUBLIQUE de tag-api (ex. https://tag-api-xxxx.onrender.com) : le reseau prive n'est pas
+      # disponible sur le plan gratuit. A renseigner dans le dashboard apres la creation de tag-api.
       - key: API_URL
-        fromService:
-          type: web
-          name: tag-api
-          property: hostport
+        sync: false
