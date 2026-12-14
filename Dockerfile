@@ -5,9 +5,11 @@ WORKDIR /app
 COPY requirements-api.txt .
 RUN pip install --no-cache-dir -r requirements-api.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
-COPY api.py .
+COPY api.py ml_pipeline.py stackexchange.py ./
 COPY bert_base ./bert_base
 COPY model_ml_Emile_Zanna.joblib .
+# donnees d'origine : les questions recuperees sur Stack Overflow s'ajoutent a celles-ci avant le reentrainement
+COPY stackoverflow_posts.csv .
 # les poids BERT (255 Mo) ne sont pas dans git : fournis-les par BERT_WEIGHTS_URL ou monte le fichier
 
 ENV PORT=8000

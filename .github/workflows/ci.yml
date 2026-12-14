@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      # torch en version CPU : le runner n'a pas de GPU et c'est ~1 Go de moins a telecharger
+      - run: pip install -r requirements-dev.txt --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: pytest -q
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # on verifie que les deux images se construisent ; Render les reconstruit lui-meme au deploiement
+      - run: docker build -f Dockerfile -t tag-api .
+      - run: docker build -f Dockerfile.streamlit -t tag-app .

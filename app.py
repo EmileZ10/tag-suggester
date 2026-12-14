@@ -2,7 +2,9 @@
 Elle interroge l'API FastAPI (variable API_URL, par defaut http://127.0.0.1:8000)."""
 import html
 import os
+import time
 
+import pandas as pd
 import requests
 import streamlit as st
 
@@ -73,6 +75,7 @@ with st.sidebar:
     if loaded:
         st.caption("API en ligne : " + ", ".join(loaded))
 
+
 def call(path, payload):
     try:
         r = requests.post(f"{api_url}{path}", json=payload, timeout=120)
@@ -107,11 +110,132 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-title = st.text_input("Titre de la question", placeholder="How to read a CSV file in Python?")
-go = st.button("Proposer des tags", type="primary", disabled=not title.strip())
+tab_predict, tab_data = st.tabs(["Prédire", "Nouvelles données"])
 
-if go:
-    for m in models_to_run():
-        res = call("/predict", {"title": title.strip(), "model": m, "threshold": threshold, "max_tags": max_tags})
-        if res:
-            card(LABELS[m], res["tags"], res["probabilities"])
+with tab_predict:
+    title = st.text_input("Titre de la question", placeholder="How to read a CSV file in Python?")
+    go = st.button("Proposer des tags", type="primary", disabled=not title.strip())
+
+    if go:
+        for m in models_to_run():
+            res = call("/predict", {"title": title.strip(), "model": m, "threshold": threshold, "max_tags": max_tags})
+            if res:
+                card(LABELS[m], res["tags"], res["probabilities"])
+
+
+# ---------------------------------------------------------------- nouvelles données
+def admin(method, path, **kw):
+    """Appel d'administration. Renvoie (json, None) ou (None, message d'erreur)."""
+    try:
+        r = requests.request(method, f"{api_url}{path}", headers={"X-Admin-Token": st.session_state.get("token", "")},
+                             timeout=120, **kw)
+    except requests.RequestException:
+        return None, "Impossible de joindre l'API."
+    if r.status_code != 200:
+        try:
+            return None, str(r.json().get("detail", r.text))
+        except ValueError:
+            return None, r.text
+    return r.json(), None
+
+
+def flash(data, err, ok_message):
+    st.session_state.flash = ("error", err) if err else ("success", ok_message(data))
+
+
+def save_file():
+    up = st.session_state.get("csv")
+    if up is None:
+        return
+    data, err = admin("POST", "/admin/datasets", data=up.getvalue())
+    flash(data, err, lambda d: f"Fichier enregistré : {d['posts']} questions, {d['usable_tags']} tags exploitables.")
+    if data:
+        st.session_state.dataset_id = data["id"]
+
+
+def start_training():
+    data, err = admin("POST", "/admin/train", json={"dataset_id": st.session_state.dataset_id})
+    flash(data, err, lambda d: "Entraînement lancé.")
+
+
+def start_fetch():
+    data, err = admin("POST", "/admin/fetch", json={"count": st.session_state.fetch_count})
+    flash(data, err, lambda d: "Récupération lancée.")
+
+
+def promote(key):
+    version = st.session_state[key]
+    data, err = admin("POST", f"/admin/models/{version}/activate")
+    flash(data, err, lambda d: f"Le modèle {version} est maintenant en production.")
+
+
+with tab_data:
+    st.markdown(
+        "Ajoute des données, soit en récupérant de nouvelles questions sur Stack Overflow, soit avec ton propre CSV "
+        "(colonnes `post_id`, `title`, `tag_name`). Un nouveau modèle ML est entraîné et enregistré comme une version. "
+        "Les visiteurs continuent d'utiliser l'ancien modèle tant que tu ne mets pas la nouvelle version en production."
+    )
+    st.text_input("Jeton d'administration", type="password", key="token",
+                  help="Le même que la variable ADMIN_TOKEN du serveur de l'API. Il n'est jamais pré-rempli : la page est publique.")
+    msg = st.session_state.pop("flash", None)
+    if msg:
+        getattr(st, msg[0])(msg[1])
+
+    if not st.session_state.get("token"):
+        st.info("Renseigne le jeton pour utiliser cette partie.")
+    else:
+        job, _ = admin("GET", "/admin/train/status")
+        running = bool(job) and job["state"] == "running"
+
+        st.markdown("**1. Ajouter des données**")
+        st.markdown("*Depuis Stack Overflow* : récupère les dernières questions par l'API officielle, les ajoute à tout ce "
+                    "qu'on a déjà, puis **réentraîne le modèle sur l'ensemble**.")
+        c1, c2 = st.columns([1, 2])
+        c1.number_input("Nombre de questions", 10, 1000, 300, step=50, key="fetch_count", label_visibility="collapsed")
+        c2.button("Récupérer et réentraîner", on_click=start_fetch, type="primary", disabled=running)
+        info, _ = admin("GET", "/admin/fetch/info")
+        if info and info["fetched_posts"]:
+            st.caption(f"Déjà récupérées : {info['fetched_posts']} questions. La prochaine récupération reprend juste après la dernière.")
+        st.markdown("*Ou avec ton fichier* (CSV) :")
+        st.file_uploader("Fichier CSV", type="csv", key="csv", label_visibility="collapsed")
+        st.button("Enregistrer le fichier", on_click=save_file, disabled=st.session_state.get("csv") is None)
+
+        st.markdown("**2. Entraînement**")
+        datasets, err = admin("GET", "/admin/datasets")
+        if err:
+            st.error(err)
+        elif datasets:
+            by_id = {d["id"]: d for d in datasets}
+            st.selectbox("Entraîner sur un jeu enregistré", list(by_id), key="dataset_id",
+                         format_func=lambda i: f"{i}  ·  {by_id[i]['posts']} questions, {by_id[i]['usable_tags']} tags"
+                                               + ("  ·  Stack Overflow" if by_id[i].get("source") == "stackexchange" else ""))
+            st.button("Entraîner un nouveau modèle", on_click=start_training, disabled=running)
+        if running:
+            st.info("Récupération des questions sur Stack Overflow..." if job.get("phase") == "fetch"
+                    else "Entraînement en cours, quelques dizaines de secondes...")
+        elif job and job["state"] == "failed":
+            st.error(f"La tâche a échoué : {job['error']}")
+        elif job and job["state"] == "done":
+            r = job["result"]
+            got = f" ({job['fetched']} nouvelles questions récupérées)" if job.get("fetched") else ""
+            st.caption(f"Dernier modèle entraîné : {r['id']}{got}")
+            m1, m2 = st.columns(2)
+            m1.metric("F1 (test)", f"{r['f1_micro']:.2f}")
+            m2.metric("Précision du 1er tag", f"{r['precision_at_1']:.2f}")
+
+        st.markdown("**3. Mettre en production**")
+        listing, err = admin("GET", "/admin/models")
+        if listing:
+            rows = pd.DataFrame(listing["versions"])
+            rows.insert(0, "en production", rows["id"].eq(listing["active"]).map({True: "●", False: ""}))
+            st.dataframe(rows.reindex(columns=["en production", "id", "f1_micro", "precision_at_1", "posts", "dataset_id"]),
+                         hide_index=True, width="stretch")
+            vkey = f"version_{len(listing['versions'])}"  # nouvelle liste -> le menu repart sur la version la plus recente
+            st.selectbox("Version", [v["id"] for v in listing["versions"]], key=vkey)
+            st.button("Mettre cette version en production", on_click=promote, args=(vkey,),
+                      disabled=st.session_state.get(vkey, listing["versions"][0]["id"]) == listing["active"])
+            st.caption("Choisir `baseline` revient au modèle livré avec le dépôt (retour arrière). "
+                       "Attention : les scores de deux jeux de données différents ne sont pas directement comparables.")
+        if running:
+            time.sleep(2)
+            st.rerun()

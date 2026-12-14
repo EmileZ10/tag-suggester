@@ -10,6 +10,10 @@ services:
       # lien public du fichier model_bert_Emile_Zanna.pt (ex. GitHub Release). Sans lui, seul le modele ML est servi.
       - key: BERT_WEIGHTS_URL
         sync: false
+      # jeton qui protege le depot de donnees / l'entrainement / la mise en production (voir README).
+      # A renseigner dans le dashboard, JAMAIS sur tag-app (sa page est publique).
+      - key: ADMIN_TOKEN
+        sync: false
 
   - type: web
     name: tag-app
