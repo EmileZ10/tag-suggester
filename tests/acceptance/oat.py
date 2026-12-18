@@ -126,7 +126,10 @@ def main() -> int:
 
     def invalid_inputs() -> str:
         for name, d in state["details"].items():
-            bad = [{"__inconnu__": 1}, {}, {f["name"]: ["liste"] for f in d["input_schema"]["fields"]}]  # aucun type n'accepte une liste
+            fields = d["input_schema"]["fields"]
+            bad = [{"__inconnu__": 1}, {f["name"]: ["liste"] for f in fields}]  # aucun type n'accepte une liste
+            if any(f.get("required", True) and f.get("default") is None for f in fields):
+                bad.append({})  # une entree vide n'est invalide que si un champ est obligatoire et sans valeur par defaut
             for body in bad:
                 r = requests.post(f"{base}/models/{name}/predict", json={"inputs": body}, timeout=30)
                 assert r.status_code == 422, f"{name} : entree invalide {body!r} -> HTTP {r.status_code} (422 attendu)"

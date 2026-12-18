@@ -53,15 +53,24 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
+      # Deux pushs rapproches : Render ne deploie que le dernier. Un run dont le commit n'est plus la pointe de preprod n'a rien a verifier.
+      - name: Ce commit est-il toujours la pointe de preprod ?
+        id: tip
+        run: |
+          TIP=$(git ls-remote origin refs/heads/preprod | cut -f1)
+          if [ "$TIP" = "$GITHUB_SHA" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; echo "Commit depasse par $TIP : verification faite par le run suivant." >> "$GITHUB_STEP_SUMMARY"; fi
       # Render redeploie tout seul (autoDeploy). On attend que /health annonce CE commit : sinon on testerait l'ancienne version.
       - name: Attendre le deploiement Render et lancer les OAT
+        if: steps.tip.outputs.latest == 'true'
         run: python tests/acceptance/oat.py "${{ vars.PREPROD_API_URL }}" --expect-commit "${{ github.sha }}" --cold-start-s 900
       - name: Smoke tests (black box) sur preprod
+        if: steps.tip.outputs.latest == 'true'
         env:
           BASE_URL: ${{ vars.PREPROD_API_URL }}
           APP_URL: ${{ vars.PREPROD_APP_URL }}
         run: pytest tests/system -q
       - name: Prochaine etape
+        if: steps.tip.outputs.latest == 'true'
         run: |
           echo "### Preprod OK (commit ${GITHUB_SHA::7})" >> "$GITHUB_STEP_SUMMARY"
           echo "Faire l'UAT humain (docs/acceptance_tests.md) sur ${{ vars.PREPROD_APP_URL }}, puis lancer le workflow **Promote to prod**." >> "$GITHUB_STEP_SUMMARY"
