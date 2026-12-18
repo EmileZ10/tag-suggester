@@ -1,107 +1,166 @@
-Suggestion de tags Stack Overflow à partir du titre d'une question (TP Poc to Prod, Emile Zanna).
+# Serveur de modèles : API + Streamlit génériques, testés, sur trois environnements
 
-On garde les 40 tags les plus fréquents du dataset (les tags rares n'ont pas assez d'exemples pour être appris), avec un split 80/20. Deux modèles sont entraînés : un TF-IDF + régression logistique (ML) et un DistilBERT fine-tuné (DL). Un tag est prédit si sa probabilité dépasse 0.3.
-
-Résultats sur le jeu de test : ML F1 micro 0.52 et precision@1 0.57 ; BERT F1 micro 0.59 et precision@1 0.65.
-
-Utilisation : `python train_ml_Emile_Zanna.py`, `python train_bert_Emile_Zanna.py`, puis `python predict.py "votre titre de question"`. Les poids de BERT (model_bert_Emile_Zanna.pt, environ 260 Mo) ne sont pas sur GitHub, ils sont recréés par le script d'entraînement (quelques minutes sur GPU).
-
-
-## Reproductibilité et checkpoints (BERT)
-
-- Environnement : `pip install -r requirements.txt` (versions figées).
-- Graines fixées (`SEED=42`), et ordre des exemples dépendant uniquement du numéro d'epoch : même résultat d'un ordinateur à l'autre (à quelques écarts GPU/CPU près).
-- Le choix de l'epoch se fait sur un jeu de validation (10 % du train) avec early stopping (patience 3), jamais sur le test. Le modèle final est toujours celui du **meilleur epoch**, pas du dernier.
-- Checkpoints dans `checkpoints_bert/` : `last.pt` (modèle + optimiseur, pour reprendre après un arrêt) et `best.pt` (meilleur epoch). Relancer `python train_bert_Emile_Zanna.py` reprend automatiquement ; `--fresh` repart de zéro ; `--epochs N` change le maximum. Vérifié : 2 epochs + reprise donne exactement les mêmes résultats que 3 epochs d'un coup.
-
-## API (FastAPI)
+Projet « Poc to Prod » (Emile Zanna). Le POC suggère les tags Stack Overflow d'une question à partir de son titre ; le système est devenu
+**générique** : l'API sert tous les modèles déposés dans `models/`, décrits par un `metadata.json`, et le Streamlit construit son formulaire à partir de ce
+que renvoie l'API. Ajouter un modèle ou réentraîner sur un nouveau dataset ne demande aucun changement de code.
 
 ```
-uvicorn api:app --reload
+data/*.csv + configs/*.yaml ──train.py──▶ models/<nom>/{model.*, metadata.json} ──▶ API FastAPI ──▶ Streamlit
+                                  └── evaluate.py (porte qualité)                   (seule source de vérité)
 ```
 
-Documentation interactive : http://127.0.0.1:8000/docs
+| Dossier / fichier | Rôle |
+|---|---|
+| `api.py`, `metadata.py`, `predictors.py`, `registry.py` | API générique : routes, schéma de `metadata.json` + validation, un prédicteur par (task, framework), chargement/rechargement des modèles |
+| `app.py`, `form_spec.py` | Streamlit générique : formulaire généré depuis `input_schema` (`form_spec.py` est testable sans interface) |
+| `train.py`, `configs/` | Entraînement piloté par config (colonne cible, entrées, tâche, modèle, seuil de qualité) |
+| `evaluate.py` | Porte qualité avant déploiement (code de sortie ≠ 0 si le nouveau modèle est moins bon) |
+| `export_onnx.py` | Convertit le DistilBERT fine-tuné en ONNX int8 (modèle léger) |
+| `fetch_stackexchange.py`, `stackexchange.py` | Crée un dataset à partir de l'API Stack Exchange |
+| `models/` | Un sous-dossier par modèle (`tags_ml`, `tags_distilbert`) |
+| `tests/unit`, `tests/integration`, `tests/system`, `tests/acceptance` | Tests white / grey / black box et OAT |
+| `docker-compose.yml`, `Dockerfile`, `Dockerfile.streamlit`, `render.yaml` | Dev local et déploiement |
+| `.github/workflows/` | CI/CD (`ci`, `preprod`, `retrain`, `promote`) |
+| `docs/workflow.md`, `docs/acceptance_tests.md` | Diagramme, choix de conception, OAT/UAT |
+| `train_*_Emile_Zanna.py`, `predict.py`, `data.py` | Scripts du POC d'origine (conservés ; BERT : graines, validation, checkpoints) |
 
-- `GET /health` : état et modèles chargés
-- `POST /predict` : `{"title": "...", "model": "bert" | "ml"}` -> tags suggérés pour une question
-- `POST /predict/batch` : `{"titles": ["...", "..."], "model": "bert"}` -> une prédiction par titre (max 64)
+## Lancer en local
 
+**Avec Docker (environnement dev)**
 
-## Interface Streamlit
-
-```
-uvicorn api:app --port 8000
-streamlit run app.py
-```
-
-Choix du modèle (BERT, ML ou comparaison des deux), seuil de probabilité, nombre max de tags, mode une question ou lot (texte ou CSV avec colonne `title`). L'URL de l'API se règle dans la barre latérale ou par `API_URL`. L'API accepte aussi `threshold` et `max_tags` dans le corps des requêtes POST.
-
-## Docker
-
-```
-docker build -t tag-api .
-docker run -p 8000:8000 tag-api
-docker build -f Dockerfile.streamlit -t tag-app .
-docker run -p 8501:8501 -e API_URL=http://host.docker.internal:8000 tag-app
+```powershell
+docker compose up --build        # API http://localhost:8000/docs   Streamlit http://localhost:8501
 ```
 
-Les poids BERT (255 Mo) ne sont pas dans git. Sans eux, l'API ne sert que le modèle ML. Pour activer BERT : publier `model_bert_Emile_Zanna.pt` dans une GitHub Release et passer son lien dans `BERT_WEIGHTS_URL` (téléchargé au démarrage), ou monter le fichier dans le conteneur.
+**Sans Docker**
 
-## Déploiement sur Render
-
-1. Pousser le dépôt sur GitHub.
-2. Render > New > Blueprint > choisir ce dépôt : `render.yaml` crée `tag-api` et `tag-app`.
-3. Le lien public de l'interface est celui du service `tag-app`.
-4. Le plan gratuit a 512 Mo de RAM et se met en veille : le modèle ML passe, DistilBERT + torch demande en général un plan payant.
-
-
-## Nouveau jeu de données : déposer, entraîner, mettre en production
-
-Dans Streamlit, onglet « Nouvelles données » (tout passe par l'API, routes `/admin/...`) :
-
-1. **Déposer** un CSV (`post_id`, `title`, `tag_name`). Il est validé (colonnes, taille, au moins 100 questions et 2 tags exploitables) puis sauvegardé dans `store/datasets/`.
-2. **Entraîner** : un modèle TF-IDF + régression logistique est entraîné dans un thread de l'API. Il est enregistré comme **nouvelle version** (`store/models/<id>/`) avec ses métriques (F1, précision du 1er tag, version de scikit-learn). La production ne change pas.
-3. **Mettre en production** : on choisit une version et l'API la charge à chaud, sans redémarrage. Choisir `baseline` revient au modèle livré avec le dépôt (retour arrière). La version active est mémorisée dans `store/current.json` et rechargée au redémarrage.
-
-Les routes d'administration sont protégées par un jeton : sans `ADMIN_TOKEN` côté serveur, elles sont refusées (403). Pour tester en local :
-
-```
-$env:ADMIN_TOKEN = "demo"
-uvicorn api:app --port 8000
-streamlit run app.py     # saisir le jeton dans l'onglet « Nouvelles données »
+```powershell
+pip install -r requirements-api.txt -r requirements-streamlit.txt
+$env:ADMIN_TOKEN = "dev-token"; $env:DEFAULT_MODEL = "tags_distilbert"
+uvicorn api:app --port 8000                       # un terminal
+$env:API_URL = "http://127.0.0.1:8000"; streamlit run app.py     # un autre
 ```
 
-`STORE_DIR` change le dossier de stockage (par défaut `store/`, ignoré par git).
+Variables d'environnement de l'**API** : `MODELS_DIR` (défaut `models`), `DEFAULT_MODEL` (modèle présélectionné), `APP_ENV` (`dev|preprod|prod`, affiché
+dans le Streamlit), `ADMIN_TOKEN` (protège `POST /reload` ; absent = route désactivée). Du **Streamlit** : `API_URL` (obligatoire, rien n'est codé en dur).
 
-## Tests et workflow CI
+### Routes de l'API
 
-`pytest` (dossier `tests/`) vérifie les routes, la validation des CSV, le jeton, le flux complet dépôt → entraînement → production → retour arrière, et la reprise après redémarrage, avec un jeu de données synthétique (ni GPU, ni poids BERT).
+| Route | Rôle |
+|---|---|
+| `GET /health` | environnement, commit déployé, modèles chargés ou en échec, mémoire |
+| `GET /models` | liste des modèles (nom, version, tâche, framework, métriques) et modèle par défaut |
+| `GET /models/{name}` | fiche complète : `input_schema`, `parameters`, `labels`, `metrics`, `trained_on` |
+| `POST /models/{name}/predict` | `{"inputs": {...}, "params": {"threshold": 0.3, "top_k": 3}}` → labels et scores |
+| `POST /models/{name}/predict/batch` | idem avec `"inputs": [{...}, ...]` (64 max) |
+| `POST /reload` | header `X-Admin-Token` : rescanne `models/` sans redémarrer |
 
-Le workflow `.github/workflows/ci.yml` s'exécute à chaque push sur `main` et chaque pull request : installation des dépendances figées, `pytest`, puis construction des deux images Docker. Un push qui casse les tests ou un Dockerfile est donc repéré avant le déploiement Render.
+Entrée invalide → **422** avec la liste des problèmes ; modèle inconnu → 404 ; jamais de 500 sur une entrée utilisateur.
 
-## Problèmes et limites
+## Ajouter un modèle (3 étapes, sans modifier le code)
 
-- **Disque éphémère sur Render (plan gratuit).** Les jeux de données et les modèles entraînés sont écrits dans le conteneur : ils disparaissent à chaque redéploiement ou redémarrage, et l'API retombe alors sur le modèle livré (`baseline`). Pour les garder : disque persistant (payant), stockage objet (S3) ou Hugging Face Hub.
-- **Sécurité.** Une page publique qui permet d'envoyer des données et de changer le modèle est une porte d'entrée : accès protégé par jeton (refusé si absent), fichiers limités à 20 Mo, identifiants contrôlés (pas de chemin arbitraire) et on n'accepte que des CSV, jamais de fichiers modèle (`joblib` exécute du code à la lecture). Limites : un seul jeton partagé, pas de comptes, pas de limitation de débit. Le jeton ne doit jamais être mis sur `tag-app`, dont la page est publique.
-- **Confidentialité.** Les titres déposés sont stockés tels quels, sans anonymisation ni suppression. Avec des données réelles, il faudrait une durée de conservation et un moyen de les effacer.
-- **BERT non réentraînable depuis l'interface.** Il demande un GPU, des minutes de calcul, ~255 Mo de poids et de la mémoire que le plan gratuit n'a pas. Seul le modèle ML est réentraîné en ligne ; BERT passe par `train_bert_Emile_Zanna.py` (graines, validation, checkpoints).
-- **Scores non comparables.** Deux jeux de données différents donnent deux jeux de test différents : un F1 plus bas ne veut pas dire un modèle moins bon. La mise en production est donc manuelle. Mieux : un jeu de test de référence fixe pour comparer toutes les versions.
-- **Petits jeux de données.** Peu de questions = peu de tags appris et un modèle moins bon (essai avec 2 500 questions : F1 0,45 contre 0,52 pour le modèle livré).
-- **Entraînement dans le processus de l'API.** Il ralentit les prédictions pendant quelques dizaines de secondes. Avec plusieurs workers `uvicorn`, chaque worker a sa propre copie du modèle en mémoire et l'activation ne se propagerait pas aux autres. Mieux : une file de tâches (Celery, RQ) et un service d'entraînement séparé.
-- **Reproductibilité.** Un modèle `joblib` ne se relit correctement qu'avec la même version de scikit-learn : elle est figée dans `requirements*.txt` et enregistrée avec chaque version du modèle.
-- **Veille du plan gratuit.** Après un moment d'inactivité, la première requête met environ une minute (l'interface l'indique).
+1. **Déposer** `models/<nom>/model.<joblib|onnx>` et `models/<nom>/metadata.json` (copier celui d'un modèle existant). Les champs :
 
+   | Champ | Contenu |
+   |---|---|
+   | `name`, `version` | `name` = nom du dossier (minuscules, chiffres, `-`, `_`) |
+   | `task` | `text_classification` \| `tabular` \| `image_classification` |
+   | `framework` | `sklearn` (fichier `model.joblib`) ou `onnx` (`model.onnx`) ; avec `model_file` si le nom diffère |
+   | `input_schema` | `{"fields": [{"name", "type": text\|number\|integer\|category\|image, "label", "help", "values", "min", "max", "default", "required"}]}` |
+   | `parameters` | réglages de la prédiction (`name`, `type`, `min`, `max`, `default`, `step`) : `threshold`, `top_k` |
+   | `labels`, `multilabel` | classes dans l'ordre des sorties du modèle ; `multilabel: true` = plusieurs labels possibles par entrée |
+   | `metrics`, `trained_on` | `accuracy`, `f1_micro`… ; `{"dataset", "date", "rows"}` |
+   | `runtime` | réglages propres au prédicteur (`max_length`, `activation`, `size`, `mean`/`std` pour les images…) |
+   | `quality_gate` | `{"metric", "min", "max_drop"}` utilisé par `evaluate.py` et les OAT |
 
-## Récupérer de nouvelles questions (API Stack Exchange)
+2. **Publier** : `git push` (Render redéploie), ou en local `curl -X POST http://localhost:8000/reload -H "X-Admin-Token: dev-token"`
+   (avec `docker compose`, `./models` est monté dans le conteneur : pas de rebuild).
+3. **Ouvrir le Streamlit** : le modèle est dans la liste déroulante, avec son formulaire, ses réglages et ses métriques.
 
-Dans l'onglet « Nouvelles données », le bouton **Récupérer et réentraîner** (route `POST /admin/fetch`) enchaîne :
+`GET /health` liste sous `models_failed` un dossier invalide (avec la raison) sans empêcher les autres modèles de servir.
+Le prédicteur est choisi par `task` + `framework` (`predictors.py`) ; seul un **nouveau type** de modèle demande d'ajouter une classe.
 
-1. **Récupération** des `N` dernières questions de Stack Overflow par l'API officielle (`api.stackexchange.com`, titres et tags). Les récupérations suivantes reprennent juste après la dernière question déjà vue (`store/fetch_state.json`), sans trou.
-2. **Fusion** avec tout ce qu'on a déjà : les données d'origine (`stackoverflow_posts.csv`) plus toutes les récupérations précédentes (`store/fetched.csv`), sans doublons. Le résultat est enregistré comme un nouveau jeu de données.
-3. **Réentraînement complet** du modèle ML sur l'ensemble, repartant de zéro (et non en l'ajustant : le vocabulaire TF-IDF et la liste des tags changent avec les données). Une nouvelle version apparaît avec ses scores ; elle n'est pas mise en production automatiquement.
+## Réentraîner sur un nouveau dataset
 
-Limites de l'API : 300 requêtes par jour sans clé, 100 questions par requête, donc 1 000 questions maximum par récupération (10 requêtes). Une clé gratuite (variable `STACKEXCHANGE_KEY`, créée sur stackapps.com) passe le quota à 10 000 requêtes par jour. L'API demande parfois d'attendre (`backoff`) : le client le respecte.
+1. Poser le CSV dans `data/` et écrire sa config (copier `configs/stackoverflow_posts.yaml`) : colonnes d'entrée, colonne cible, tâche, modèle,
+   seuil de qualité. Convention : `data/<nom>.csv` ↔ `configs/<nom>.yaml`.
+2. En local :
 
-Les questions de Stack Overflow sont sous licence CC BY-SA 4.0 : en cas de republication, il faut citer Stack Overflow et la licence.
+   ```powershell
+   python train.py --dataset data/mon_dataset.csv --config configs/mon_dataset.yaml
+   python evaluate.py --candidate models/<nom> --config configs/mon_dataset.yaml --baseline <metadata.json du modèle en prod>
+   ```
 
-À savoir : les données d'origine datent de 2009-2010, les questions récupérées sont d'aujourd'hui (autres technologies, autres tags populaires). Les ajouter déplace le modèle vers les sujets actuels, mais avec 100 à 1 000 nouvelles questions face à plus de 4 600 anciennes, l'effet reste modeste. Comme pour le dépôt de fichier, tout est perdu sur Render à chaque redémarrage (disque éphémère), sauf les données d'origine, livrées dans l'image.
+3. Ou **automatiquement** : pousser le CSV (et sa config) sur la branche `preprod`, ou lancer *Actions > Retrain* en indiquant le dataset. La CI entraîne,
+   applique la porte qualité, committe le modèle sur `preprod` si elle passe, et le déploiement suit.
+
+`train.py` gère `text_classification` (TF-IDF + régression logistique, mono ou multi-label, format « une ligne par label » grâce à `group_by`) et `tabular`
+(random forest ou régression logistique). Les valeurs possibles des listes, les bornes numériques et les labels sont déduits des données.
+Données Stack Overflow récentes : `python fetch_stackexchange.py --count 500 --base data/stackoverflow_posts.csv --out data/stackoverflow_plus.csv`.
+
+## Modèle BERT léger
+
+| | PyTorch (avant) | ONNX int8 (`tags_distilbert`) |
+|---|---|---|
+| Taille du modèle | 268 Mo | **67 Mo** |
+| RAM de l'API (conteneur, Linux) | ~475 Mo (torch + transformers) | **~200 Mo** (205 Mo après 50 requêtes) ; 287 Mo avec les deux modèles |
+| Latence d'une prédiction | n.m. | ~8 ms (1 thread, CPU local) ; p95 ~48 ms HTTP compris, en conteneur |
+| F1 micro (jeu de test) | 0,59 | 0,5895 (precision@1 0,646) |
+| Dépendances d'exécution | torch, transformers | onnxruntime, tokenizers |
+
+`python export_onnx.py` (nécessite `requirements-train.txt`) refait l'export depuis `model_bert_Emile_Zanna.pt` et mesure le modèle ONNX avec le
+même prédicteur que l'API. Les mesures sont aussi dans `models/tags_distilbert/metadata.json` (`runtime`). Le fichier `.onnx` (67 Mo) est versionné dans git :
+c'est ce qui permet « déposer un modèle = le committer ».
+
+## Bonus : modèle de vision
+
+`python export_cv_onnx.py` (torch + torchvision) exporte MobileNetV2 pré-entraîné ImageNet dans `models/cv_mobilenetv2/` (14 Mo, `task: image_classification`).
+Il apparaît dans le Streamlit avec un champ d'upload d'image, **sans modifier `api.py` ni `app.py`** (le prédicteur image/onnx existait déjà). Sa métrique
+(`imagenet_top1_published` = 0,718) est le chiffre publié par torchvision, pas une mesure faite ici.
+
+## Tests
+
+```powershell
+pip install -r requirements-dev.txt
+pytest                      # unit (white box) + integration (grey box) ; les tests system sont ignorés sans BASE_URL
+ruff check .                # lint
+docker compose up -d --wait
+$env:BASE_URL = "http://localhost:8000"; $env:APP_URL = "http://localhost:8501"; pytest tests/system     # black box sur l'API lancée
+python tests/acceptance/oat.py http://localhost:8000                                                      # OAT
+```
+
+Chaque fichier de test indique en commentaire s'il est white, grey ou black box. Les tests d'intégration utilisent de vrais petits modèles entraînés par
+`train.py` au moment du test. Détail des OAT et de l'UAT humain : [docs/acceptance_tests.md](docs/acceptance_tests.md).
+
+## Environnements et CI/CD
+
+| Environnement | Branche | Où | Déploiement |
+|---|---|---|---|
+| dev | `dev` | local (`docker compose`) | `ci.yml` : ruff, tests unitaires puis d'intégration à chaque push/PR |
+| preprod | `preprod` | Render (`tagsuggest-api-preprod`, `tagsuggest-app-preprod`) | `preprod.yml` : tests, build Docker, tests système, déploiement auto Render, smoke tests + OAT sur l'URL |
+| prod | `main` | Render (`tagsuggest-api-prod`, `tagsuggest-app-prod`) | `promote.yml` : **approbation humaine** (Environment `production`) puis merge, déploiement et smoke test |
+
+URLs (à confirmer après la création du Blueprint, voir `render.yaml`) :
+
+| | API | Streamlit |
+|---|---|---|
+| preprod | `https://tagsuggest-api-preprod.onrender.com` | `https://tagsuggest-app-preprod.onrender.com` |
+| prod | `https://tagsuggest-api-prod.onrender.com` | `https://tagsuggest-app-prod.onrender.com` |
+
+Le premier appel après une période d'inactivité prend ~50 s (veille de l'offre gratuite).
+`retrain.yml` : nouveau dataset → `train.py` → `evaluate.py` → commit du modèle sur `preprod` si la porte est passée. Schéma complet, tableau
+« automatique ou humain » et choix de conception : [docs/workflow.md](docs/workflow.md).
+
+### À faire une fois à la main
+
+1. **Branches** : créer `dev` et `preprod` à partir de `main` (`git branch dev; git branch preprod; git push -u origin dev preprod`).
+2. **Render** : New > Blueprint > ce dépôt (branche `main`) → 4 services. Saisir `ADMIN_TOKEN` sur les deux API. Si une URL a un suffixe, corriger `API_URL` du Streamlit correspondant.
+   Supprimer les anciens services `tag-api` / `tag-app`.
+3. **GitHub > Settings > Secrets and variables > Actions > Variables** : `PREPROD_API_URL`, `PREPROD_APP_URL`, `PROD_API_URL`, `PROD_APP_URL`.
+4. **GitHub > Settings > Environments** : créer `production` et y ajouter un *Required reviewer*.
+5. Si `main` est protégée, autoriser le workflow *Promote to prod* à y pousser.
+
+## Reproductibilité du POC (BERT)
+
+Graines fixées (`SEED=42`), choix de l'epoch sur un jeu de validation (jamais sur le test) avec early stopping, checkpoints `checkpoints_bert/last.pt` (reprise) et
+`best.pt` (meilleur epoch) : relancer `python train_bert_Emile_Zanna.py` reprend automatiquement, `--fresh` repart de zéro. Vérifié : 2 epochs + reprise = 3 epochs d'un coup.

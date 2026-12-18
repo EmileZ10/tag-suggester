@@ -1,204 +1,178 @@
-"""API de suggestion de tags. Lancer : uvicorn api:app --reload  (docs : http://127.0.0.1:8000/docs)"""
+"""API generique : sert tous les modeles du dossier MODELS_DIR, decrits par leur metadata.json.
+
+    uvicorn api:app --reload      (docs : http://127.0.0.1:8000/docs)
+
+Variables d'environnement :
+    MODELS_DIR     dossier des modeles                      (defaut : models)
+    DEFAULT_MODEL  modele propose par defaut dans l'interface
+    APP_ENV        dev | preprod | prod, affiche dans l'interface
+    ADMIN_TOKEN    protege POST /reload (absent = route desactivee)
+
+L'API est la seule source de verite : l'interface n'affiche que ce que renvoient ces routes.
+"""
+from __future__ import annotations
+
+import logging
 import os
 import secrets
-import urllib.request
+import time
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Any
 
-import torch
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
-from transformers import AutoConfig, AutoModelForSequenceClassification, AutoTokenizer
 
-import ml_pipeline as mp
+from metadata import InputError, validate_inputs, validate_params
+from predictors import InvalidInput
+from registry import Registry
 
-BASE_DIR = "bert_base"  # config + tokenizer DistilBERT embarques dans le depot : aucun acces reseau au demarrage
-THRESHOLD = 0.3
-MAX_TAGS = 3
+log = logging.getLogger("api")
 MAX_BATCH = 64
-BERT_PATH = os.getenv("BERT_PATH", "model_bert_Emile_Zanna.pt")
-BERT_URL = os.getenv("BERT_WEIGHTS_URL")  # optionnel : telecharge les poids au demarrage s'ils sont absents
+STARTED = time.time()
 
-models = {}
-versions = {}  # version du modele ML actuellement servie
+
+def settings() -> dict[str, str | None]:
+    """Lu a chaque appel : changer une variable d'environnement (puis redemarrer) suffit, pas de code a modifier."""
+    return {
+        "models_dir": os.getenv("MODELS_DIR", "models"),
+        "default_model": os.getenv("DEFAULT_MODEL"),
+        "env": os.getenv("APP_ENV", "dev"),
+        # Render fournit RENDER_GIT_COMMIT : la CI s'en sert pour savoir quelle version est en ligne
+        "commit": os.getenv("RENDER_GIT_COMMIT") or os.getenv("GIT_COMMIT"),
+    }
 
 
 @asynccontextmanager
-async def lifespan(app):
-    # les modeles sont charges une seule fois au demarrage, pas a chaque requete
-    try:
-        ml, tags, version = mp.load_active()  # version en production, sinon le modele livre avec le depot
-        models["ml"] = (ml, tags)
-        versions["ml"] = version
-    except FileNotFoundError:
-        print("Modele ML absent : lancer train_ml_Emile_Zanna.py")
-    if BERT_URL and not os.path.exists(BERT_PATH):
-        print("Telechargement des poids BERT...")
-        urllib.request.urlretrieve(BERT_URL, BERT_PATH)
-    try:
-        saved = torch.load(BERT_PATH, map_location="cpu", weights_only=True)
-        config = AutoConfig.from_pretrained(BASE_DIR, num_labels=len(saved["tags"]), problem_type="multi_label_classification")
-        bert = AutoModelForSequenceClassification.from_config(config)
-        bert.load_state_dict(saved["state_dict"])
-        bert.eval()
-        models["bert"] = (bert, AutoTokenizer.from_pretrained(BASE_DIR), saved["tags"])
-    except FileNotFoundError:
-        print("Modele BERT absent : lancer train_bert_Emile_Zanna.py")
+async def lifespan(app: FastAPI):
+    app.state.registry = Registry(settings()["models_dir"])  # type: ignore[arg-type]
+    app.state.registry.reload()
+    log.info("modeles charges : %s ; ignores : %s", app.state.registry.names(), app.state.registry.errors)
     yield
-    models.clear()
-    versions.clear()
 
 
-app = FastAPI(title="Stack Overflow tag suggester", lifespan=lifespan)
+app = FastAPI(title="Model server", lifespan=lifespan)
 
 
-class Params(BaseModel):
-    model: Literal["ml", "bert"] = "bert"
-    threshold: float = Field(THRESHOLD, ge=0, le=1, description="proba minimale pour garder un tag")
-    max_tags: int = Field(MAX_TAGS, ge=1, le=10, description="nombre maximum de tags renvoyes")
+def _registry() -> Registry:
+    return app.state.registry
 
 
-class Question(Params):
-    title: str = Field(min_length=1, max_length=500, examples=["How to read a CSV file in Python?"])
+def _default_model(reg: Registry) -> str | None:
+    wanted = settings()["default_model"]
+    if wanted in reg.meta:
+        return wanted
+    return reg.names()[0] if reg.names() else None
 
 
-class Batch(Params):
-    titles: list[str] = Field(min_length=1, max_length=MAX_BATCH)
+def _rss_mb() -> float | None:
+    """Memoire residente du processus (Linux uniquement : sert aux tests operationnels, RAM Render limitee)."""
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024, 1)
+    except OSError:
+        pass
+    return None
 
 
-class Prediction(BaseModel):
-    title: str
-    tags: list[str]
-    probabilities: list[float]
+def _get(name: str):
+    reg = _registry()
+    if name not in reg.meta:
+        raise HTTPException(404, f"Modele inconnu : '{name}'. Disponibles : {', '.join(reg.names()) or 'aucun'}")
+    return reg.meta[name], reg.predictors[name]
 
 
-def _pick(probs, tags, threshold, max_tags):
-    order = probs.argsort()[::-1][:max_tags]
-    keep = [j for j in order if probs[j] > threshold] or [order[0]]  # au moins un tag
-    return [tags[j] for j in keep], [round(float(probs[j]), 3) for j in keep]
-
-
-def _predict(titles, which, threshold, max_tags):
-    if which not in models:
-        raise HTTPException(503, f"Modele '{which}' non charge")
-    if which == "ml":
-        ml, tags = models["ml"]
-        all_probs = ml.predict_proba(titles)
-    else:
-        bert, tok, tags = models["bert"]
-        with torch.no_grad():
-            enc = tok(titles, padding=True, truncation=True, max_length=48, return_tensors="pt")
-            all_probs = torch.sigmoid(bert(**enc).logits).numpy()
-    out = []
-    for title, probs in zip(titles, all_probs):
-        t, p = _pick(probs, tags, threshold, max_tags)
-        out.append(Prediction(title=title, tags=t, probabilities=p))
-    return out
+# ------------------------------------------------------------------ routes
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok", "models_loaded": sorted(models), "ml_version": versions.get("ml")}
+def health() -> dict[str, Any]:
+    """Etat de l'API : environnement, version deployee, modeles charges (et ceux qui ont echoue)."""
+    reg, cfg = _registry(), settings()
+    default = _default_model(reg)
+    return {
+        "status": "ok" if reg.meta else "degraded",  # degraded = aucun modele utilisable
+        "env": cfg["env"],
+        "commit": cfg["commit"],
+        "default_model": default,
+        "models_loaded": reg.names(),
+        "models_failed": reg.errors,
+        "uptime_s": round(time.time() - STARTED),
+        "memory_mb": _rss_mb(),
+    }
 
 
-@app.post("/predict", response_model=Prediction)
-def predict_single(q: Question):
-    """Une seule question -> tags suggeres."""
-    return _predict([q.title], q.model, q.threshold, q.max_tags)[0]
+@app.get("/models")
+def list_models() -> dict[str, Any]:
+    """Liste resumee des modeles disponibles."""
+    reg = _registry()
+    return {
+        "default_model": _default_model(reg),
+        "models": [
+            {"name": m.name, "version": m.version, "task": m.task, "framework": m.framework,
+             "description": m.description, "metrics": m.metrics}
+            for m in (reg.meta[n] for n in reg.names())
+        ],
+    }
 
 
-@app.post("/predict/batch", response_model=list[Prediction])
-def predict_batch(b: Batch):
-    """Plusieurs questions en un appel (max 64)."""
-    return _predict(b.titles, b.model, b.threshold, b.max_tags)
+@app.get("/models/{name}")
+def model_details(name: str) -> dict[str, Any]:
+    """Metadonnees completes : schema d'entree, reglages, labels, metriques, dataset d'entrainement."""
+    meta, _ = _get(name)
+    return meta.model_dump(exclude={"model_file"})
 
 
-# ------------------------------------------------------------------ administration
-# Deposer un jeu de donnees, entrainer, mettre en production. Reserve a celui qui connait ADMIN_TOKEN.
+class PredictRequest(BaseModel):
+    inputs: dict[str, Any] = Field(examples=[{"title": "How to read a CSV file in Python?"}])
+    params: dict[str, Any] = Field(default_factory=dict, examples=[{"threshold": 0.3, "top_k": 3}])
 
-def require_admin(x_admin_token: str | None = Header(default=None)):
+
+class BatchRequest(BaseModel):
+    inputs: list[dict[str, Any]] = Field(min_length=1, max_length=MAX_BATCH)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _run(name: str, inputs: list[dict[str, Any]], params: dict[str, Any]) -> dict[str, Any]:
+    meta, predictor = _get(name)
+    try:
+        clean = [validate_inputs(meta, i) for i in inputs]
+        settings_ = validate_params(meta, params)
+        started = time.perf_counter()
+        results = predictor.predict(clean, settings_)
+    except (InputError, InvalidInput) as e:
+        raise HTTPException(422, getattr(e, "errors", [str(e)])) from e
+    return {
+        "model": meta.name,
+        "version": meta.version,
+        "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+        "predictions": [{"labels": r} for r in results],
+    }
+
+
+@app.post("/models/{name}/predict")
+def predict(name: str, req: PredictRequest) -> dict[str, Any]:
+    """Une prediction. Le contenu de `inputs` est decrit par `input_schema` dans GET /models/{name}."""
+    out = _run(name, [req.inputs], req.params)
+    return {**out, "prediction": out["predictions"][0]["labels"]}
+
+
+@app.post("/models/{name}/predict/batch")
+def predict_batch(name: str, req: BatchRequest) -> dict[str, Any]:
+    """Plusieurs predictions en un appel (64 maximum)."""
+    return _run(name, req.inputs, req.params)
+
+
+@app.post("/reload")
+def reload_models(x_admin_token: str | None = Header(default=None)) -> dict[str, Any]:
+    """Rescanne MODELS_DIR sans redemarrer : on depose un nouveau dossier de modele, on appelle /reload."""
     expected = os.getenv("ADMIN_TOKEN")
     if not expected:
-        # sans jeton configure sur le serveur, on refuse tout : sinon n'importe qui pourrait remplacer le modele
-        raise HTTPException(403, "Administration desactivee : definir la variable ADMIN_TOKEN sur le serveur.")
+        # sans jeton configure on refuse tout : sinon n'importe qui pourrait provoquer des rechargements
+        raise HTTPException(403, "Rechargement desactive : definir ADMIN_TOKEN sur le serveur.")
     if not secrets.compare_digest((x_admin_token or "").encode(), expected.encode()):
-        raise HTTPException(401, "Jeton d'administration invalide.")
-
-
-admin = Depends(require_admin)
-
-
-class TrainRequest(BaseModel):
-    dataset_id: str
-
-
-class FetchRequest(BaseModel):
-    count: int = Field(300, ge=10, le=1000, description="nombre de questions a recuperer (le quota est de 300 requetes par jour)")
-
-
-@app.post("/admin/datasets", dependencies=[admin])
-async def upload_dataset(request: Request):
-    """Depose un CSV (corps de la requete, colonnes post_id, title, tag_name). Il est valide puis sauvegarde."""
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > mp.MAX_BYTES:
-        raise HTTPException(413, "Fichier trop gros.")
-    try:
-        return mp.save_dataset(await request.body())
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-
-
-@app.get("/admin/datasets", dependencies=[admin])
-def list_datasets():
-    return mp.list_datasets()
-
-
-@app.post("/admin/train", dependencies=[admin])
-def train(req: TrainRequest):
-    """Lance l'entrainement d'un nouveau modele ML sur un jeu depose. Ne change pas la production."""
-    try:
-        started = mp.start_training(req.dataset_id)
-    except (FileNotFoundError, ValueError):
-        raise HTTPException(404, "Jeu de donnees inconnu.")
-    if not started:
-        raise HTTPException(409, "Un entrainement est deja en cours.")
-    return mp.status()
-
-
-@app.post("/admin/fetch", dependencies=[admin])
-def fetch(req: FetchRequest):
-    """Recupere de nouvelles questions via l'API Stack Exchange, les ajoute aux donnees existantes puis
-    reentraine le modele ML sur l'ensemble. Ne change pas la production : on la change ensuite avec /activate."""
-    if not mp.start_fetch_and_train(req.count):
-        raise HTTPException(409, "Une tache est deja en cours.")
-    return mp.status()
-
-
-@app.get("/admin/fetch/info", dependencies=[admin])
-def fetch_info():
-    """Ce qui a deja ete recupere depuis Stack Overflow."""
-    return mp.fetch_info()
-
-
-@app.get("/admin/train/status", dependencies=[admin])
-def train_status():
-    return mp.status()
-
-
-@app.get("/admin/models", dependencies=[admin])
-def list_models():
-    """Versions disponibles, avec leurs metriques, et celle qui est en production."""
-    return {"active": versions.get("ml", mp.active_id()), "versions": mp.list_versions()}
-
-
-@app.post("/admin/models/{version_id}/activate", dependencies=[admin])
-def activate_model(version_id: str):
-    """Met une version en production, sans redemarrage. Sert aussi de retour arriere."""
-    try:
-        model, tags = mp.load(version_id)  # on charge d'abord : si ca echoue, la production ne change pas
-        mp.activate(version_id)
-    except (FileNotFoundError, ValueError):
-        raise HTTPException(404, "Version inconnue.")
-    models["ml"] = (model, tags)
-    versions["ml"] = version_id
-    return {"active": version_id}
+        raise HTTPException(401, "Jeton invalide.")
+    reg = _registry()
+    reg.reload()
+    return {"models_loaded": reg.names(), "models_failed": reg.errors}

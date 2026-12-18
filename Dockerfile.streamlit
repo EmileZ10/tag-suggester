@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements-streamlit.txt .
 RUN pip install --no-cache-dir -r requirements-streamlit.txt
-COPY app.py .
+COPY app.py form_spec.py ./
 COPY .streamlit ./.streamlit
 ENV PORT=8501
 EXPOSE 8501

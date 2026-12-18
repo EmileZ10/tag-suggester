@@ -1,27 +1,62 @@
-# Blueprint Render : New > Blueprint > choisir ce depot. Cree 2 services (API + interface).
+# Blueprint Render : New > Blueprint > choisir ce depot (branche main). Il cree 4 services :
+#   preprod (branche preprod) : API + Streamlit      prod (branche main) : API + Streamlit
+# Le DEV tourne en local avec `docker compose up` : l'offre gratuite ne justifie pas 6 services, et un dev local
+# redemarre en 5 s au lieu de reveiller une instance Render (~50 s).
+#
+# autoDeploy: true => chaque push sur la branche du service redeploie ce service (aucune action manuelle).
+# Les variables d'environnement se changent ici (ou dans le dashboard) : l'API les relit au redemarrage et le
+# Streamlit affiche le resultat (env, modele par defaut) car il ne lit que l'API.
+#
+# API_URL : les noms de services ci-dessous donnent les URL https://<nom>.onrender.com. Si Render a ajoute un suffixe
+# (nom deja pris), corriger API_URL des deux services Streamlit avec l'URL reelle de l'API (dashboard > l'API > URL).
+# Le reseau prive n'est pas utilisable en offre gratuite : on passe par l'URL publique.
 services:
+  # ------------------------------------------------------------------ PREPROD
   - type: web
-    name: tag-api
+    name: tagsuggest-api-preprod
     runtime: docker
     dockerfilePath: ./Dockerfile
+    branch: preprod
+    autoDeploy: true
     plan: free
     healthCheckPath: /health
     envVars:
-      # lien public du fichier model_bert_Emile_Zanna.pt (ex. GitHub Release). Sans lui, seul le modele ML est servi.
-      - key: BERT_WEIGHTS_URL
-        sync: false
-      # jeton qui protege le depot de donnees / l'entrainement / la mise en production (voir README).
-      # A renseigner dans le dashboard, JAMAIS sur tag-app (sa page est publique).
-      - key: ADMIN_TOKEN
-        sync: false
+      - {key: APP_ENV, value: preprod}
+      - {key: DEFAULT_MODEL, value: tags_distilbert}
+      - {key: MODELS_DIR, value: models}
+      - {key: ADMIN_TOKEN, sync: false}   # a saisir dans le dashboard : protege POST /reload
 
   - type: web
-    name: tag-app
+    name: tagsuggest-app-preprod
     runtime: docker
     dockerfilePath: ./Dockerfile.streamlit
+    branch: preprod
+    autoDeploy: true
     plan: free
     envVars:
-      # URL PUBLIQUE de tag-api (ex. https://tag-api-xxxx.onrender.com) : le reseau prive n'est pas
-      # disponible sur le plan gratuit. A renseigner dans le dashboard apres la creation de tag-api.
-      - key: API_URL
-        sync: false
+      - {key: API_URL, value: "https://tagsuggest-api-preprod.onrender.com"}
+
+  # ------------------------------------------------------------------ PROD
+  - type: web
+    name: tagsuggest-api-prod
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    branch: main
+    autoDeploy: true
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - {key: APP_ENV, value: prod}
+      - {key: DEFAULT_MODEL, value: tags_distilbert}
+      - {key: MODELS_DIR, value: models}
+      - {key: ADMIN_TOKEN, sync: false}
+
+  - type: web
+    name: tagsuggest-app-prod
+    runtime: docker
+    dockerfilePath: ./Dockerfile.streamlit
+    branch: main
+    autoDeploy: true
+    plan: free
+    envVars:
+      - {key: API_URL, value: "https://tagsuggest-api-prod.onrender.com"}

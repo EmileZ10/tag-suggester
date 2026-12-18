@@ -1,5 +1,8 @@
 __pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.tmp
+checkpoints_bert/
 model_bert_Emile_Zanna/
 model_bert_Emile_Zanna.pt
-checkpoints_bert/
-store/

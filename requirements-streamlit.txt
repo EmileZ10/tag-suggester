@@ -1,3 +1,3 @@
+# Interface Streamlit : ne depend que de requests (tout vient de l'API).
 streamlit==1.63.0
 requests==2.34.2
-pandas==3.0.5

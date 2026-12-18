@@ -1,8 +1,11 @@
-torch==2.11.0
-transformers==5.24.0
-scikit-learn==1.9.1
-numpy==2.5.4
-joblib==1.6.0
+# Execution de l'API : volontairement sans torch ni transformers (inference ONNX), pour tenir dans 512 Mo de RAM.
 fastapi==0.141.1
 uvicorn==0.41.0
+pydantic==2.13.4
+numpy==2.5.4
+scikit-learn==1.9.1
+joblib==1.6.0
 pandas==3.0.5
+onnxruntime==1.32.0
+tokenizers==0.23.3
+pillow==13.0.0

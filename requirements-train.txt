@@ -1,0 +1,6 @@
+# Entrainement (train.py) et export des modeles (export_onnx.py). Pas necessaire pour servir les modeles.
+-r requirements-api.txt
+PyYAML==6.0.3
+onnx==1.24.0
+torch==2.11.0
+transformers==5.24.0

@@ -1,9 +1,10 @@
 __pycache__/
+*.pyc
 checkpoints_bert/
 model_bert_Emile_Zanna/
 *.pt
 .git/
-store/
-tests/
 .github/
-
+tests/
+data/
+docs/

@@ -1,0 +1,39 @@
+# Config d'entrainement : suggestion de tags Stack Overflow (multi-label).
+# Un nouveau dataset = un nouveau fichier comme celui-ci (aucun code a changer).
+# Convention : configs/<nom du CSV>.yaml correspond a data/<nom du CSV>.csv (la CI s'en sert pour retrouver la config).
+name: tags_ml                    # nom du dossier models/<name>/
+task: text_classification        # text_classification | tabular
+description: "Suggere les tags Stack Overflow d'une question a partir de son titre (TF-IDF + regression logistique)."
+
+inputs:                          # colonnes d'entree = champs du formulaire dans le Streamlit
+  - name: title
+    type: text
+    label: "Titre de la question"
+    help: "Colle le titre d'une question Stack Overflow, en anglais."
+    max_length: 500
+target: tag_name                 # colonne a predire
+group_by: post_id                # format long : une ligne par (question, tag) -> regroupe par question
+multilabel: true                 # une question peut avoir plusieurs tags
+
+labels:
+  max: 40                        # on garde les 40 tags les plus frequents
+  min_count: 5                   # un tag vu moins de 5 fois ne peut pas etre appris
+model:
+  type: tfidf_logreg
+  ngram_max: 2
+  C: 10
+split:
+  test_size: 0.2
+  seed: 0
+
+parameters:                      # reglages affiches dans le Streamlit
+  - {name: threshold, type: number, label: "Seuil de confiance", min: 0, max: 1, default: 0.3, step: 0.05,
+     help: "Un tag n'est propose que si le modele en est sur a plus de ce niveau."}
+  - {name: top_k, type: integer, label: "Tags au maximum", min: 1, max: 10, default: 3}
+
+# Porte qualite (evaluate.py) : le nouveau modele ne doit pas etre plus de `max_drop` en dessous du modele en prod,
+# et doit depasser `min` en absolu.
+quality_gate:
+  metric: f1_micro
+  min: 0.35
+  max_drop: 0.02

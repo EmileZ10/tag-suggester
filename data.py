@@ -7,7 +7,7 @@ N_TAGS = 40
 
 def load():
     """Retourne titres/labels train et test, et la liste des 40 tags les plus frequents."""
-    df = pd.read_csv("stackoverflow_posts.csv")
+    df = pd.read_csv("data/stackoverflow_posts.csv")
     top = df.tag_name.value_counts().head(N_TAGS).index
     df = df[df.tag_name.isin(top)]
     posts = df.groupby("post_id").agg(title=("title", "first"), tags=("tag_name", list))

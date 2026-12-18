@@ -1,0 +1,53 @@
+# PROMOTION VERS LA PROD (main). A lancer a la main APRES l'UAT humain sur preprod.
+# Le job utilise l'Environment GitHub `production` : il attend l'approbation d'un reviewer requis AVANT de pousser sur main
+# (Settings > Environments > production > Required reviewers). Sans approbation, rien n'est deploye.
+# Variables du depot : PROD_API_URL, PROD_APP_URL.
+name: Promote to prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit de preprod a promouvoir (vide = pointe actuelle de preprod)"
+        required: false
+
+concurrency:
+  group: prod
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: production   # <- approbation humaine obligatoire
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Fusionner preprod dans main (avance rapide uniquement)
+        id: merge
+        env:
+          IN_SHA: ${{ inputs.sha }}
+        run: |
+          SHA="${IN_SHA:-$(git rev-parse origin/preprod)}"
+          git merge --ff-only "$SHA" || { echo "main n'est pas un ancetre de $SHA : fusionner main dans preprod d'abord."; exit 1; }
+          git push origin HEAD:main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # Render prod redeploie tout seul (autoDeploy sur main) ; on attend que /health annonce ce commit.
+      - name: Attendre le deploiement prod et smoke test
+        env:
+          BASE_URL: ${{ vars.PROD_API_URL }}
+          APP_URL: ${{ vars.PROD_APP_URL }}
+        run: |
+          python tests/acceptance/oat.py "${{ vars.PROD_API_URL }}" --expect-commit "${{ steps.merge.outputs.sha }}" --cold-start-s 900 --requests 10
+          pytest tests/system -q
+      - run: echo "### Prod deployee (commit ${{ steps.merge.outputs.sha }})" >> "$GITHUB_STEP_SUMMARY"

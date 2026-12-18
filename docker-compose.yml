@@ -1,0 +1,36 @@
+# Environnement DEV local : docker compose up --build
+#   API       http://localhost:8000/docs
+#   Streamlit http://localhost:8501
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      APP_ENV: dev
+      DEFAULT_MODEL: ${DEFAULT_MODEL:-tags_distilbert}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-token}   # protege POST /reload
+    volumes:
+      - ./models:/app/models   # deposer un modele dans ./models puis POST /reload : pas de rebuild
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    ports: ["8501:8501"]
+    environment:
+      API_URL: http://api:8000   # nom du service sur le reseau compose
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      api:
+        condition: service_healthy

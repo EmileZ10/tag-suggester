@@ -1,0 +1,105 @@
+{
+  "name": "tags_distilbert",
+  "version": "2026.12.18",
+  "task": "text_classification",
+  "framework": "onnx",
+  "description": "DistilBERT fine-tune, quantifie en int8 (ONNX). Suggere les tags d'une question Stack Overflow.",
+  "input_schema": {
+    "fields": [
+      {
+        "name": "title",
+        "type": "text",
+        "label": "Titre de la question",
+        "help": "Colle le titre d'une question Stack Overflow, en anglais.",
+        "max_length": 500
+      }
+    ]
+  },
+  "parameters": [
+    {
+      "name": "threshold",
+      "type": "number",
+      "label": "Seuil de confiance",
+      "min": 0,
+      "max": 1,
+      "default": 0.3,
+      "step": 0.05,
+      "help": "Un tag n'est propose que si le modele en est sur a plus de ce niveau."
+    },
+    {
+      "name": "top_k",
+      "type": "integer",
+      "label": "Tags au maximum",
+      "min": 1,
+      "max": 10,
+      "default": 3
+    }
+  ],
+  "labels": [
+    "c#",
+    "php",
+    "java",
+    "javascript",
+    "iphone",
+    "python",
+    ".net",
+    "asp.net",
+    "jquery",
+    "c++",
+    "html",
+    "mysql",
+    "sql",
+    "objective-c",
+    "asp.net-mvc",
+    "c",
+    "ruby-on-rails",
+    "css",
+    "android",
+    "sql-server",
+    "wpf",
+    "django",
+    "ruby",
+    "ajax",
+    "vb.net",
+    "xml",
+    "regex",
+    "database",
+    "apache-flex",
+    "actionscript-3",
+    "multithreading",
+    "string",
+    "windows",
+    "arrays",
+    "xcode",
+    "eclipse",
+    "cocoa",
+    "oop",
+    "google-app-engine",
+    "visual-studio"
+  ],
+  "multilabel": true,
+  "metrics": {
+    "f1_micro": 0.5895,
+    "precision_at_1": 0.6456,
+    "test_size": 745
+  },
+  "trained_on": {
+    "dataset": "stackoverflow_posts.csv",
+    "date": "2026-12-18T13:53:02+00:00"
+  },
+  "model_file": "model.onnx",
+  "runtime": {
+    "tokenizer": "tokenizer.json",
+    "max_length": 48,
+    "activation": "sigmoid",
+    "threads": 1,
+    "latency_ms_single": 7.8,
+    "size_mb": 67.4,
+    "size_mb_fp32": 268.1
+  },
+  "quality_gate": {
+    "metric": "f1_micro",
+    "min": 0.35,
+    "max_drop": 0.02
+  }
+}
