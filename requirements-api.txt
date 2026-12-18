@@ -8,4 +8,4 @@ joblib==1.6.0
 pandas==3.0.5
 onnxruntime==1.32.0
 tokenizers==0.23.3
-pillow==13.0.0
+pillow==12.3.0
