@@ -1,0 +1,14 @@
+# DEMO : dataset fictif pour tester le circuit "nouveau dataset" de bout en bout (a supprimer ensuite).
+name: demo_clients
+task: tabular
+description: "Demo : predit l'offre d'un client (basic, standard, premium) a partir de son profil."
+
+inputs:
+  - {name: age, type: integer, label: "Age"}
+  - {name: income, type: number, label: "Revenu mensuel (k EUR)"}
+  - {name: tenure_months, type: integer, label: "Anciennete (mois)"}
+  - {name: city, type: category, label: "Ville"}
+target: plan
+model: {type: random_forest, n_estimators: 100}
+split: {test_size: 0.25, seed: 0}
+quality_gate: {metric: accuracy, min: 0.6, max_drop: 0.03}
